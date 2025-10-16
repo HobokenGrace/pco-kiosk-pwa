@@ -2,7 +2,7 @@
 // @name        Church Center Form Script
 // @match       *://*.*
 // @version     0.1.1
-// @updateURL   https://raw.githubusercontent.com/HobokenGrace/pco-kiosk-pwa/refs/heads/main/script.js
+// @updateURL   https://raw.githubusercontent.com/HobokenGrace/pco-kiosk-pwa/refs/heads/main/script.user.js
 // ==/UserScript==
 
 const meta = document.querySelector('meta[name="apple-itunes-app"]');
