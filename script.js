@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Church Center Form Script
-// @match       https://hobokengrace.churchcenter.com/people/forms/*
-// @version     0.1
+// @match       *://*.*
+// @version     0.1.1
 // @updateURL   https://raw.githubusercontent.com/HobokenGrace/pco-kiosk-pwa/refs/heads/main/script.js
 // ==/UserScript==
 
