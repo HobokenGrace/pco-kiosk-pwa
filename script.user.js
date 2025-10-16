@@ -1,9 +1,12 @@
 // ==UserScript==
 // @name        Church Center Form Script
 // @match       *://*.*
-// @version     0.1.1
+// @version     0.1.2
 // @updateURL   https://raw.githubusercontent.com/HobokenGrace/pco-kiosk-pwa/refs/heads/main/script.user.js
 // ==/UserScript==
+
+// alert the current url to check whether the script is running on the intended page
+alert(`Current URL: ${window.location.href}`);
 
 const meta = document.querySelector('meta[name="apple-itunes-app"]');
 if (meta) {
