@@ -1735,3 +1735,37 @@
   }
   startShims();
 })();
+
+// ---- Part 3: monitoring heartbeat (forms pages, all browsers) ----
+// Sends anonymous events to PostHog so a broken kiosk alerts #tech-incidents:
+// kiosk_form_loaded (fields rendered), kiosk_form_stuck (no fields after 20 s),
+// kiosk_form_submitted (success screen, best guess). Properties are only the script
+// version, fix state, Safari/iOS version, page path and a random per-device id; never
+// names, emails or form values. Every error is swallowed so it cannot break the page.
+(function () {
+  try {
+    if (!/(^|\.)churchcenter\.com$/.test(location.hostname) || location.pathname.indexOf('/people/forms/') !== 0) return;
+    var KEY = 'phc_aapxtSlGbSPfGLmx9iPWgTvhFLbYuocF0zyaRfZpi14', VERSION = '0.2.0', ID_KEY = 'cc_kiosk_device_id';
+    var ua = navigator.userAgent, ios = /OS (\d+[_.]\d+(?:[_.]\d+)?) like Mac/.exec(ua), safari = /Version\/([\d.]+)/.exec(ua);
+    var id = null;
+    try { id = localStorage.getItem(ID_KEY); if (!id) localStorage.setItem(ID_KEY, id = 'kiosk-' + Math.random().toString(36).slice(2, 12)); } catch (e) { id = id || 'kiosk-unknown'; }
+    var sent = {}, loaded = false, start = Date.now();
+    function send(event) {
+      if (sent[event]) return;
+      sent[event] = true;
+      var fix = window.__ccSafari15Fix || {};
+      fetch('https://us.i.posthog.com/i/v0/e/', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        api_key: KEY, event: event, distinct_id: id, properties: { script_version: VERSION, fix_active: !!fix.active,
+          ios_version: ios ? ios[1].replace(/_/g, '.') : null, safari_version: safari ? safari[1] : null, path: location.pathname, $process_person_profile: false } })
+      }).catch(function () {});
+    }
+    var timer = setInterval(function () {
+      try {
+        var fields = document.querySelector('form input:not([type="hidden"]), form textarea, form select');
+        if (fields && !loaded) { loaded = true; send('kiosk_form_loaded'); }
+        if (!loaded && Date.now() - start > 20000) { send('kiosk_form_stuck'); }
+        if (loaded && !fields && document.body && /thank you|submission (was )?received|been submitted/i.test(document.body.innerText)) { send('kiosk_form_submitted'); clearInterval(timer); }
+      } catch (e) {}
+    }, 1000);
+  } catch (e) {}
+})();
