@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Church Center Form Script
 // @match       https://hobokengrace.churchcenter.com/*
-// @version     0.2.0
+// @version     0.2.1
 // @run-at      document-start
 // @inject-into page
 // @updateURL   https://raw.githubusercontent.com/HobokenGrace/pco-kiosk-pwa/refs/heads/main/script.user.js
@@ -9,15 +9,37 @@
 
 // The script runs at document-start: the Safari 15 fix (part 2) must act before the
 // page's module script runs, and the header rule (part 1) must be in place before the
-// page first paints. The debug alerts still fire at DOMContentLoaded, as in 0.1.3.
+// page first paints.
+
+// ---- Scope ----
+// Every part acts only on these kiosk forms, in the top-level frame. Other Church Center
+// pages (and any frame, for example Cloudflare Turnstile) are left untouched.
+// 1063251: Connection Point. 1395954: unlisted throwaway form for testing.
+var CC_KIOSK_FORM_PATHS = ['/people/forms/1063251', '/people/forms/1395954'];
+var CC_KIOSK_HOST = 'hobokengrace.churchcenter.com';
+
+/**
+ * True when `loc` is one of CC_KIOSK_FORM_PATHS (a trailing slash and a query string are
+ * allowed) and `win` is the top-level frame. A frame whose parent is cross-origin counts as
+ * not top-level. Called again on DOM changes, because Church Center navigates client-side.
+ */
+function ccIsKioskFormPage(loc, win) {
+  loc = loc || location;
+  win = win || window;
+  try { if (win.top !== win.self) return false; } catch (e) { return false; }
+  if (loc.hostname !== CC_KIOSK_HOST) return false;
+  return CC_KIOSK_FORM_PATHS.indexOf(loc.pathname.replace(/\/+$/, '')) !== -1;
+}
 
 // ---- Part 1: kiosk tweaks ----
 // The header is hidden with CSS instead of removed. Church Center's React app adopts
 // (hydrates) the server HTML after load. Removing a node it expects makes hydration
 // fail (React error #418), and React then redraws the page with the header back.
 // The CSS rule hides every copy of the header. An observer keeps the rule in place and
-// removes the Smart App Banner meta tag again if React re-adds it.
+// removes the Smart App Banner meta tag again if React re-adds it. If the app navigates
+// away from the kiosk form, the observer removes the rule again.
 (function () {
+  if (!ccIsKioskFormPage()) return;
   var KIOSK_STYLE_ID = 'cc-kiosk-hide-header';
   var APP_BANNER_META = 'meta[name="apple-itunes-app"]';
   var appBannerMetaRemoved = false;
@@ -40,32 +62,28 @@
     if (metas.length) appBannerMetaRemoved = true;
   }
 
-  ensureHeaderHidden();
-  removeAppBannerMeta();
-  new MutationObserver(function () {
+  function applyTweaks() {
+    if (!ccIsKioskFormPage()) {
+      var style = document.getElementById(KIOSK_STYLE_ID);
+      if (style) style.remove();
+      return;
+    }
     ensureHeaderHidden();
     removeAppBannerMeta();
-  }).observe(document, { childList: true, subtree: true });
-
-  // Debug alerts, at DOMContentLoaded as in 0.1.3.
-  function runKioskTweaks() {
-    // alert the current url to check whether the script is running on the intended page
-    alert(`Current URL: ${window.location.href}`);
-
-    removeAppBannerMeta();
-    if (appBannerMetaRemoved) {
-      alert("Smart App Banner meta tag removed.");
-    }
-
-    if (ensureHeaderHidden() && document.querySelector("header.Header")) {
-      alert("Header hidden.");
-    }
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", runKioskTweaks, { once: true });
+  applyTweaks();
+  new MutationObserver(applyTweaks).observe(document, { childList: true, subtree: true });
+
+  // Console diagnostics only (no dialogs): open Web Inspector to read them.
+  function logTweaks() {
+    console.log('[cc-kiosk] tweaks on ' + location.pathname + ': app banner meta removed=' + appBannerMetaRemoved +
+      ', header hidden=' + !!(document.getElementById(KIOSK_STYLE_ID) && document.querySelector('header.Header')));
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', logTweaks, { once: true });
   } else {
-    runKioskTweaks();
+    logTweaks();
   }
 })();
 
@@ -93,10 +111,10 @@
     try { new Function(code); return true; } catch (e) { return !(e instanceof SyntaxError); }
   }
 
-  // Gate: browsers that parse class static blocks (Safari 16.4+, every current
-  // browser) need nothing. Record that and stop, so they run exactly as before.
-  // Same scope as @match: never touch other sites' frames (for example Cloudflare Turnstile).
-  if (!/(^|\.)churchcenter\.com$/.test(location.hostname)) return;
+  // Gate: only the kiosk forms in the top-level frame (see Scope), and only browsers that
+  // cannot parse class static blocks. Safari 16.4+ and every current browser need nothing:
+  // record that and stop, so they run exactly as before.
+  if (!ccIsKioskFormPage()) return;
   if (window.__ccSafari15Fix) return;
   if (canParse('class A{static{}}')) {
     window.__ccSafari15Fix = { active: false, reason: 'native class static blocks' };
@@ -108,7 +126,9 @@
   window.__ccSafari15Fix = state;
   console.log('[cc-safari15-fix] active: loading Church Center modules through ES Module Shims (' + location.host + ')');
 
-  // --- Polyfills for APIs the bundles call that Safari 15 lacks ---
+  // --- Polyfill for the one API the bundles call that Safari 15 lacks ---
+  // AbortSignal.timeout (Safari 16) is called unguarded in vendor-*.js. The daily bundle
+  // scan (kiosk-monitor/scan.ts) flags any other missing API that appears.
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout !== 'function') {
     AbortSignal.timeout = function (ms) {
       var controller = new AbortController();
@@ -120,23 +140,6 @@
       return controller.signal;
     };
   }
-  function define(obj, name, fn) {
-    if (obj && typeof obj[name] !== 'function') {
-      Object.defineProperty(obj, name, { value: fn, writable: true, configurable: true, enumerable: false });
-    }
-  }
-  define(Array.prototype, 'toSorted', function (cmp) { return Array.prototype.slice.call(this).sort(cmp); });
-  define(Array.prototype, 'toReversed', function () { return Array.prototype.slice.call(this).reverse(); });
-  define(Promise, 'withResolvers', function () {
-    var res, rej;
-    var p = new Promise(function (a, b) { res = a; rej = b; });
-    return { promise: p, resolve: res, reject: rej };
-  });
-  define(Object, 'groupBy', function (items, fn) {
-    var out = Object.create(null), i = 0;
-    for (var item of items) { var k = fn(item, i++); (out[k] || (out[k] = [])).push(item); }
-    return out;
-  });
 
   /*REWRITE_START*/
   // Find the index of the "}" matching the "{" at `open`, skipping strings, templates and comments.
@@ -1736,35 +1739,82 @@
   startShims();
 })();
 
-// ---- Part 3: monitoring heartbeat (forms pages, all browsers) ----
+// ---- Part 3: monitoring heartbeat (kiosk forms, all browsers) ----
 // Sends anonymous events to PostHog so a broken kiosk alerts #tech-incidents:
-// kiosk_form_loaded (fields rendered), kiosk_form_stuck (no fields after 20 s),
-// kiosk_form_submitted (success screen, best guess). Properties are only the script
-// version, fix state, Safari/iOS version, page path and a random per-device id; never
-// names, emails or form values. Every error is swallowed so it cannot break the page.
+// - kiosk_form_loaded: the form fields rendered (once per page load).
+// - kiosk_form_stuck: the "Loading" placeholder is still shown and no fields exist both at
+//   20 s and at 60 s of visible time (time with the tab hidden does not count). Once per load.
+// - kiosk_form_submitted: the form was replaced by Church Center's confirmation view
+//   ("Thanks! Your answers have been submitted." and "Submit another response"). That view
+//   appears only after PCO's API accepted the submission, so this means "received by PCO",
+//   not "verified": `verification_required` is true when PCO still waits for an email
+//   confirmation. Sent for every submission; the form showing again re-arms it.
+// Properties are only the script version, fix state, Safari/iOS version, page path, a random
+// per-device id and verification_required; never names, emails or form values. Every error
+// is swallowed so it cannot break the page.
 (function () {
   try {
-    if (!/(^|\.)churchcenter\.com$/.test(location.hostname) || location.pathname.indexOf('/people/forms/') !== 0) return;
-    var KEY = 'phc_aapxtSlGbSPfGLmx9iPWgTvhFLbYuocF0zyaRfZpi14', VERSION = '0.2.0', ID_KEY = 'cc_kiosk_device_id';
+    if (!ccIsKioskFormPage()) return;
+    var KEY = 'phc_aapxtSlGbSPfGLmx9iPWgTvhFLbYuocF0zyaRfZpi14', VERSION = '0.2.1', ID_KEY = 'cc_kiosk_device_id';
+    var STUCK_FIRST_CHECK_MS = 20000, STUCK_SECOND_CHECK_MS = 60000;
     var ua = navigator.userAgent, ios = /OS (\d+[_.]\d+(?:[_.]\d+)?) like Mac/.exec(ua), safari = /Version\/([\d.]+)/.exec(ua);
     var id = null;
     try { id = localStorage.getItem(ID_KEY); if (!id) localStorage.setItem(ID_KEY, id = 'kiosk-' + Math.random().toString(36).slice(2, 12)); } catch (e) { id = id || 'kiosk-unknown'; }
-    var sent = {}, loaded = false, start = Date.now();
-    function send(event) {
-      if (sent[event]) return;
-      sent[event] = true;
+
+    function send(event, extra) {
       var fix = window.__ccSafari15Fix || {};
-      fetch('https://us.i.posthog.com/i/v0/e/', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-        api_key: KEY, event: event, distinct_id: id, properties: { script_version: VERSION, fix_active: !!fix.active,
-          ios_version: ios ? ios[1].replace(/_/g, '.') : null, safari_version: safari ? safari[1] : null, path: location.pathname, $process_person_profile: false } })
-      }).catch(function () {});
+      var properties = { script_version: VERSION, fix_active: !!fix.active,
+        ios_version: ios ? ios[1].replace(/_/g, '.') : null, safari_version: safari ? safari[1] : null,
+        path: location.pathname, $process_person_profile: false };
+      for (var k in extra) properties[k] = extra[k];
+      fetch('https://us.i.posthog.com/i/v0/e/', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ api_key: KEY, event: event, distinct_id: id, properties: properties }) }).catch(function () {});
     }
-    var timer = setInterval(function () {
+
+    // Visible time since the script started. Hidden-tab time is left out, because Safari
+    // pauses or throttles a hidden page and the form cannot render there.
+    var visibleMs = 0, visibleSince = document.visibilityState === 'hidden' ? null : Date.now();
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') {
+        if (visibleSince !== null) { visibleMs += Date.now() - visibleSince; visibleSince = null; }
+      } else if (visibleSince === null) {
+        visibleSince = Date.now();
+      }
+    });
+    function visibleElapsed() { return visibleMs + (visibleSince === null ? 0 : Date.now() - visibleSince); }
+
+    function hasFields() { return !!document.querySelector('form input:not([type="hidden"]), form textarea, form select'); }
+    function loadingShown() {
+      var el = document.querySelector('.loading-wrapper');
+      return !!el && el.getClientRects().length > 0;
+    }
+    function confirmationShown() {
+      var buttons = document.querySelectorAll('button');
+      for (var i = 0; i < buttons.length; i++) if (/^\s*Submit another response\s*$/.test(buttons[i].textContent)) return true;
+      var alerts = document.querySelectorAll('.alert.success-alert, .alert.warning-alert');
+      for (var j = 0; j < alerts.length; j++) if (/(answers|form) ha(ve|s) been submitted/i.test(alerts[j].textContent)) return true;
+      return false;
+    }
+
+    var loaded = false, stuckChecks = 0, stuckAtFirstCheck = false, formShown = false;
+    setInterval(function () {
       try {
-        var fields = document.querySelector('form input:not([type="hidden"]), form textarea, form select');
-        if (fields && !loaded) { loaded = true; send('kiosk_form_loaded'); }
-        if (!loaded && Date.now() - start > 20000) { send('kiosk_form_stuck'); }
-        if (loaded && !fields && document.body && /thank you|submission (was )?received|been submitted/i.test(document.body.innerText)) { send('kiosk_form_submitted'); clearInterval(timer); }
+        if (!ccIsKioskFormPage()) return;
+        var fields = hasFields(), confirmed = !fields && confirmationShown();
+        if (fields) {
+          formShown = true; // re-arms submit tracking ("Submit another response", or a fresh form)
+          if (!loaded) { loaded = true; send('kiosk_form_loaded'); }
+        } else if (confirmed && formShown) {
+          formShown = false;
+          send('kiosk_form_submitted', { verification_required: !!document.querySelector('.alert.warning-alert') });
+        }
+        if (loaded || stuckChecks === 2) return;
+        var stuckNow = !fields && loadingShown(), elapsed = visibleElapsed();
+        if (stuckChecks === 0 && elapsed >= STUCK_FIRST_CHECK_MS) { stuckChecks = 1; stuckAtFirstCheck = stuckNow; }
+        if (stuckChecks === 1 && elapsed >= STUCK_SECOND_CHECK_MS) {
+          stuckChecks = 2;
+          if (stuckAtFirstCheck && stuckNow) send('kiosk_form_stuck');
+        }
       } catch (e) {}
     }, 1000);
   } catch (e) {}
