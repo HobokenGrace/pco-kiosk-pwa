@@ -7,33 +7,67 @@
 // @updateURL   https://raw.githubusercontent.com/HobokenGrace/pco-kiosk-pwa/refs/heads/main/script.user.js
 // ==/UserScript==
 
-// The script runs at document-start because the Safari 15 fix (part 2) must act
-// before the page's module script runs. The kiosk tweaks (part 1) still run at
-// DOMContentLoaded, the same moment as the previous default (document-end).
+// The script runs at document-start: the Safari 15 fix (part 2) must act before the
+// page's module script runs, and the header rule (part 1) must be in place before the
+// page first paints. The debug alerts still fire at DOMContentLoaded, as in 0.1.3.
 
-// ---- Part 1: kiosk tweaks (unchanged from 0.1.3) ----
-function runKioskTweaks() {
-  // alert the current url to check whether the script is running on the intended page
-  alert(`Current URL: ${window.location.href}`);
+// ---- Part 1: kiosk tweaks ----
+// The header is hidden with CSS instead of removed. Church Center's React app adopts
+// (hydrates) the server HTML after load. Removing a node it expects makes hydration
+// fail (React error #418), and React then redraws the page with the header back.
+// The CSS rule hides every copy of the header. An observer keeps the rule in place and
+// removes the Smart App Banner meta tag again if React re-adds it.
+(function () {
+  var KIOSK_STYLE_ID = 'cc-kiosk-hide-header';
+  var APP_BANNER_META = 'meta[name="apple-itunes-app"]';
+  var appBannerMetaRemoved = false;
 
-  const meta = document.querySelector('meta[name="apple-itunes-app"]');
-  if (meta) {
-    meta.remove();
-    alert("Smart App Banner meta tag removed.");
+  // Adds the CSS rule once. Returns false while the document has no root element yet.
+  function ensureHeaderHidden() {
+    if (document.getElementById(KIOSK_STYLE_ID)) return true;
+    var parent = document.head || document.documentElement;
+    if (!parent) return false;
+    var style = document.createElement('style');
+    style.id = KIOSK_STYLE_ID;
+    style.textContent = 'header.Header{display:none!important}';
+    parent.appendChild(style);
+    return true;
   }
 
-  const header = document.querySelector("header.Header");
-  if (header) {
-    header.remove();
-    alert("Header removed.");
+  function removeAppBannerMeta() {
+    var metas = document.querySelectorAll(APP_BANNER_META);
+    for (var i = 0; i < metas.length; i++) metas[i].remove();
+    if (metas.length) appBannerMetaRemoved = true;
   }
-}
 
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", runKioskTweaks, { once: true });
-} else {
-  runKioskTweaks();
-}
+  ensureHeaderHidden();
+  removeAppBannerMeta();
+  new MutationObserver(function () {
+    ensureHeaderHidden();
+    removeAppBannerMeta();
+  }).observe(document, { childList: true, subtree: true });
+
+  // Debug alerts, at DOMContentLoaded as in 0.1.3.
+  function runKioskTweaks() {
+    // alert the current url to check whether the script is running on the intended page
+    alert(`Current URL: ${window.location.href}`);
+
+    removeAppBannerMeta();
+    if (appBannerMetaRemoved) {
+      alert("Smart App Banner meta tag removed.");
+    }
+
+    if (ensureHeaderHidden() && document.querySelector("header.Header")) {
+      alert("Header hidden.");
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", runKioskTweaks, { once: true });
+  } else {
+    runKioskTweaks();
+  }
+})();
 
 // ---- Part 2: Safari 15 fix (iPadOS 15 kiosks only) ----
 /*
