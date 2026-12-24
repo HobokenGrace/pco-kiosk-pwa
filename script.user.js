@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Church Center Form Script
 // @match       https://hobokengrace.churchcenter.com/*
-// @version     0.2.2
+// @version     0.2.3
 // @run-at      document-start
 // @inject-into page
 // @updateURL   https://raw.githubusercontent.com/HobokenGrace/pco-kiosk-pwa/refs/heads/main/script.user.js
@@ -55,10 +55,10 @@ function ccPlanModuleShim(doc, win) {
 }
 
 // ---- Part 1: kiosk tweaks ----
-// The header is hidden with CSS instead of removed. Church Center's React app adopts
-// (hydrates) the server HTML after load. Removing a node it expects makes hydration
+// The header and footer are hidden with CSS instead of removed. Church Center's React app
+// adopts (hydrates) the server HTML after load. Removing a node it expects makes hydration
 // fail (React error #418), and React then redraws the page with the header back.
-// The CSS rule hides every copy of the header. An observer keeps the rule in place and
+// The CSS rule hides every copy of the header and the footer (links, contact info, QR code). An observer keeps the rule in place and
 // removes the Smart App Banner meta tag again if React re-adds it. If the app navigates
 // away from the kiosk form, the observer removes the rule again.
 (function () {
@@ -68,13 +68,14 @@ function ccPlanModuleShim(doc, win) {
   var appBannerMetaRemoved = false;
 
   // Adds the CSS rule once. Returns false while the document has no root element yet.
+  // The style id keeps its original name so an older copy of the rule is not added twice.
   function ensureHeaderHidden() {
     if (document.getElementById(KIOSK_STYLE_ID)) return true;
     var parent = document.head || document.documentElement;
     if (!parent) return false;
     var style = document.createElement('style');
     style.id = KIOSK_STYLE_ID;
-    style.textContent = 'header.Header{display:none!important}';
+    style.textContent = 'header.Header,footer.site-footer{display:none!important}';
     parent.appendChild(style);
     return true;
   }
@@ -101,7 +102,8 @@ function ccPlanModuleShim(doc, win) {
   // Console diagnostics only (no dialogs): open Web Inspector to read them.
   function logTweaks() {
     console.log('[cc-kiosk] tweaks on ' + location.pathname + ': app banner meta removed=' + appBannerMetaRemoved +
-      ', header hidden=' + !!(document.getElementById(KIOSK_STYLE_ID) && document.querySelector('header.Header')));
+      ', header hidden=' + !!(document.getElementById(KIOSK_STYLE_ID) && document.querySelector('header.Header')) +
+      ', footer hidden=' + !!(document.getElementById(KIOSK_STYLE_ID) && document.querySelector('footer.site-footer')));
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', logTweaks, { once: true });
@@ -1788,7 +1790,7 @@ function ccPlanModuleShim(doc, win) {
     if (!ccIsKioskFormPage()) return;
     if (window.__ccKioskHeartbeat) return; // one heartbeat per page, even if injected twice
     window.__ccKioskHeartbeat = true;
-    var KEY = 'phc_aapxtSlGbSPfGLmx9iPWgTvhFLbYuocF0zyaRfZpi14', VERSION = '0.2.2', ID_KEY = 'cc_kiosk_device_id';
+    var KEY = 'phc_aapxtSlGbSPfGLmx9iPWgTvhFLbYuocF0zyaRfZpi14', VERSION = '0.2.3', ID_KEY = 'cc_kiosk_device_id';
     var STUCK_FIRST_CHECK_MS = 20000, STUCK_SECOND_CHECK_MS = 60000;
     var ua = navigator.userAgent, ios = /OS (\d+[_.]\d+(?:[_.]\d+)?) like Mac/.exec(ua), safari = /Version\/([\d.]+)/.exec(ua);
     var id = null;

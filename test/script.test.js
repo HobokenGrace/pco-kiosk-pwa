@@ -93,6 +93,12 @@ describe("scope allowlist", () => {
     }
   });
 
+  test("the rule hides both the header and the footer", () => {
+    const k = load();
+    const style = k.nodes.find((n) => n.id === "cc-kiosk-hide-header");
+    expect(style.textContent).toBe("header.Header,footer.site-footer{display:none!important}");
+  });
+
   test("removes the header rule if the app navigates away from the form", () => {
     const k = load();
     k.location.pathname = "/home";
