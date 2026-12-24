@@ -57,7 +57,7 @@ function load({ path = "/people/forms/1063251", host = "hobokengrace.churchcente
     Date: { now: () => now },
     alert: (msg) => { alerts.push(msg); },
   };
-  const scope = new Function(...Object.keys(globals), SOURCE + "\n;return { ccIsKioskFormPage: typeof ccIsKioskFormPage === \"function\" ? ccIsKioskFormPage : null };")(...Object.values(globals));
+  const scope = new Function(...Object.keys(globals), SOURCE + "\n;return { ccIsKioskFormPage: typeof ccIsKioskFormPage === \"function\" ? ccIsKioskFormPage : null, ccPlanModuleShim: typeof ccPlanModuleShim === \"function\" ? ccPlanModuleShim : null };")(...Object.values(globals));
   return {
     page, alerts, events, intervals, observers, nodes, win, location, scope,
     names: () => events.map((e) => e.event),
@@ -184,7 +184,38 @@ describe("submit tracking", () => {
     k.page.fields = true;
     k.runTo(1000);
     expect(Object.keys(k.events[0].properties).sort()).toEqual(["$process_person_profile", "fix_active", "ios_version", "path", "safari_version", "script_version"]);
-    expect(k.events[0].properties.script_version).toBe("0.2.1");
+    expect(k.events[0].properties.script_version).toBe(SOURCE.match(/@version\s+(\S+)/)[1]);
+  });
+});
+
+describe("module shim plan (early vs late injection)", () => {
+  // A fake document with one parser-inserted module script, as Church Center serves it.
+  const doc = ({ readyState, fields = false }) => {
+    const script = { nodeName: "SCRIPT", type: "module" };
+    return {
+      script,
+      readyState,
+      querySelectorAll: (sel) => (sel === 'script[type="module"]' ? [script] : []),
+      querySelector: (sel) => (sel.startsWith("form input") && fields ? {} : null),
+    };
+  };
+  const plan = (d, win = {}) => load().scope.ccPlanModuleShim(d, win);
+
+  test("injected while parsing: early, diverts the module script", () => {
+    const d = doc({ readyState: "loading" });
+    expect(plan(d)).toEqual({ mode: "early", scripts: [d.script] });
+  });
+
+  test("injected after parsing (Userscripts on iOS, about 1 s in) with the app not started: late, re-runs it", () => {
+    for (const readyState of ["interactive", "complete"]) {
+      const d = doc({ readyState });
+      expect(plan(d)).toEqual({ mode: "late", scripts: [d.script] });
+    }
+  });
+
+  test("injected after the app started: nothing is re-run (no double boot)", () => {
+    expect(plan(doc({ readyState: "complete" }), { __reactRouterRouteModules: {} })).toEqual({ mode: "native-started", scripts: [] });
+    expect(plan(doc({ readyState: "complete", fields: true }))).toEqual({ mode: "native-started", scripts: [] });
   });
 });
 

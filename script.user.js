@@ -1,15 +1,17 @@
 // ==UserScript==
 // @name        Church Center Form Script
 // @match       https://hobokengrace.churchcenter.com/*
-// @version     0.2.1
+// @version     0.2.2
 // @run-at      document-start
 // @inject-into page
 // @updateURL   https://raw.githubusercontent.com/HobokenGrace/pco-kiosk-pwa/refs/heads/main/script.user.js
 // ==/UserScript==
 
-// The script runs at document-start: the Safari 15 fix (part 2) must act before the
-// page's module script runs, and the header rule (part 1) must be in place before the
-// page first paints.
+// The script asks for document-start: the Safari 15 fix (part 2) works best before the
+// page's module script runs, and the header rule (part 1) should be in place before the
+// page first paints. Userscripts on iOS can still inject late (the code arrives from the
+// app asynchronously, about 1 s in), so part 2 also handles a page that already finished
+// parsing (see ccPlanModuleShim).
 
 // ---- Scope ----
 // Every part acts only on these kiosk forms, in the top-level frame. Other Church Center
@@ -29,6 +31,27 @@ function ccIsKioskFormPage(loc, win) {
   try { if (win.top !== win.self) return false; } catch (e) { return false; }
   if (loc.hostname !== CC_KIOSK_HOST) return false;
   return CC_KIOSK_FORM_PATHS.indexOf(loc.pathname.replace(/\/+$/, '')) !== -1;
+}
+
+/**
+ * Decides which of the page's module scripts the Safari 15 fix (part 2) hands to ES Module
+ * Shims, based on how late the script was injected:
+ * - 'early': the document is still parsing. Every module script parsed so far is diverted,
+ *   and part 2's observer diverts the rest as the parser adds them.
+ * - 'late': parsing finished before injection, so Safari already ran the module scripts and
+ *   they failed on the static blocks. The same scripts are re-run through the shims once.
+ * - 'native-started': parsing finished and the page's app is already running (React Router
+ *   sets window.__reactRouterRouteModules only after every static import succeeded, or form
+ *   fields exist). Nothing is re-run, so the app never boots twice.
+ * Returns { mode, scripts } where scripts are the <script type="module"> elements to divert.
+ */
+function ccPlanModuleShim(doc, win) {
+  var scripts = Array.prototype.slice.call(doc.querySelectorAll('script[type="module"]'));
+  if (doc.readyState === 'loading') return { mode: 'early', scripts: scripts };
+  var appStarted = win.__reactRouterRouteModules !== undefined ||
+    !!doc.querySelector('form input:not([type="hidden"]), form textarea, form select');
+  if (appStarted) return { mode: 'native-started', scripts: [] };
+  return { mode: 'late', scripts: scripts };
 }
 
 // ---- Part 1: kiosk tweaks ----
@@ -122,9 +145,16 @@ function ccIsKioskFormPage(loc, win) {
     return;
   }
 
-  var state = { active: true, version: '1.0.0', patched: [], errors: [], shimmedScripts: 0 };
+  var plan = ccPlanModuleShim(document, window);
+  var state = { active: true, version: '1.1.0', mode: plan.mode, injectedReadyState: document.readyState,
+    patched: [], errors: [], shimmedScripts: 0 };
   window.__ccSafari15Fix = state;
-  console.log('[cc-safari15-fix] active: loading Church Center modules through ES Module Shims (' + location.host + ')');
+  if (plan.mode === 'native-started') {
+    state.active = false;
+    console.log('[cc-safari15-fix] injected after the app started; nothing to do (' + location.host + ')');
+    return;
+  }
+  console.log('[cc-safari15-fix] active (' + plan.mode + '): loading Church Center modules through ES Module Shims (' + location.host + ')');
 
   // --- Polyfill for the one API the bundles call that Safari 15 lacks ---
   // AbortSignal.timeout (Safari 16) is called unguarded in vendor-*.js. The daily bundle
@@ -199,26 +229,27 @@ function ccIsKioskFormPage(loc, win) {
   }
   /*REWRITE_END*/
 
-  // Stop the page's native module scripts; ES Module Shims runs them as type="module-shim".
+  // Hand the page's module scripts to ES Module Shims, which runs type="module-shim" (each
+  // script once: it marks the ones it processed). Early, this also stops Safari running them
+  // natively. Late, Safari already ran them and failed, so this is the one working run.
+  function divert(node) {
+    node.type = 'module-shim';
+    state.shimmedScripts++;
+  }
   // Only scripts the HTML parser inserts during the initial load are diverted. Script
   // elements that React re-creates later are inert in a native browser, so they stay inert.
-  function divert(node) {
-    if (document.readyState !== 'loading') return;
-    if (node.nodeName === 'SCRIPT' && node.type === 'module') {
-      node.type = 'module-shim';
-      state.shimmedScripts++;
-    }
-  }
   var observer = new MutationObserver(function (records) {
     for (var r = 0; r < records.length; r++) {
       var nodes = records[r].addedNodes;
-      for (var k = 0; k < nodes.length; k++) divert(nodes[k]);
+      for (var k = 0; k < nodes.length; k++) {
+        var node = nodes[k];
+        if (document.readyState === 'loading' && node.nodeName === 'SCRIPT' && node.type === 'module') divert(node);
+      }
     }
     startShims();
   });
   observer.observe(document, { childList: true, subtree: true });
-  var existing = document.querySelectorAll('script[type="module"]');
-  for (var e = 0; e < existing.length; e++) divert(existing[e]);
+  for (var e = 0; e < plan.scripts.length; e++) divert(plan.scripts[e]);
 
   window.esmsInitOptions = {
     shimMode: true,
@@ -1755,7 +1786,9 @@ function ccIsKioskFormPage(loc, win) {
 (function () {
   try {
     if (!ccIsKioskFormPage()) return;
-    var KEY = 'phc_aapxtSlGbSPfGLmx9iPWgTvhFLbYuocF0zyaRfZpi14', VERSION = '0.2.1', ID_KEY = 'cc_kiosk_device_id';
+    if (window.__ccKioskHeartbeat) return; // one heartbeat per page, even if injected twice
+    window.__ccKioskHeartbeat = true;
+    var KEY = 'phc_aapxtSlGbSPfGLmx9iPWgTvhFLbYuocF0zyaRfZpi14', VERSION = '0.2.2', ID_KEY = 'cc_kiosk_device_id';
     var STUCK_FIRST_CHECK_MS = 20000, STUCK_SECOND_CHECK_MS = 60000;
     var ua = navigator.userAgent, ios = /OS (\d+[_.]\d+(?:[_.]\d+)?) like Mac/.exec(ua), safari = /Version\/([\d.]+)/.exec(ua);
     var id = null;
